@@ -1,0 +1,41 @@
+[project]
+name = "datasette-cso-pxstat-search"
+version = "0.1a0"
+description = "Search the CSO Ireland PxStat catalog and import tables into Datasette"
+readme = "README.md"
+authors = [{name = "Cathal Byrne"}]
+license = "Apache-2.0"
+classifiers=[
+    "Framework :: Datasette"
+]
+requires-python = ">=3.11"
+dependencies = [
+    "datasette>=1.0a49",
+    "datasette-import-from-url>=0.1a1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio"
+]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project.urls]
+Homepage = "https://github.com/CathalByrneGit/datasette-cso-pxstat-search"
+Changelog = "https://github.com/CathalByrneGit/datasette-cso-pxstat-search/releases"
+Issues = "https://github.com/CathalByrneGit/datasette-cso-pxstat-search/issues"
+CI = "https://github.com/CathalByrneGit/datasette-cso-pxstat-search/actions"
+
+[project.entry-points.datasette]
+cso_pxstat_search = "datasette_cso_pxstat_search"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.setuptools.package-data]
+datasette_cso_pxstat_search = ["static/*", "templates/*", "agent_guide.md"]
