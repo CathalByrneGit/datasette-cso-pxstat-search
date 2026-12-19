@@ -9,6 +9,8 @@ from datasette_import_from_url.permissions import authorized
 from .catalog import FREQUENCIES, ORDERS, Catalogs, CatalogError, import_params
 from .portals import PortalError, configured_portals, host_for
 
+MAX_SELECTED_PORTALS = 5
+
 PLUGIN = "datasette-pxstat-search"
 PATH = "/-/pxstat-search"
 
@@ -131,23 +133,41 @@ class BadRequest(Exception):
     pass
 
 
-async def resolve_portals(datasette, actor, value):
-    """Turn a portal parameter into Portals. Empty means every featured portal."""
+async def resolve_portals(datasette, actor, values, default="first"):
+    """Turn portal parameters into a list of Portals, without duplicates.
+
+    values is a host or URL, or a list of them. With none, use the first
+    featured portal (default="first") or every featured portal
+    (default="featured", for finding which portal holds a table code).
+    """
     catalogs = get_catalogs(datasette)
-    if not value or value == "all":
-        return catalogs.featured()
-    host = host_for(value)
-    if host is None:
-        raise BadRequest("Enter a PxStat portal URL such as https://data.nisra.gov.uk.")
-    allow_custom = host in catalogs.portals or await can_add_portals(datasette, actor)
-    if not allow_custom and not catalogs.known(host):
-        raise BadRequest(
-            "You need permission to import from a URL to search other PxStat portals."
-        )
-    try:
-        return [await catalogs.portal(host, allow_custom=allow_custom)]
-    except PortalError as ex:
-        raise BadRequest(str(ex)) from None
+    if isinstance(values, str):
+        values = [values]
+    values = [v for v in (values or []) if v and v.strip()]
+    if not values:
+        featured = catalogs.featured()
+        if not featured:
+            raise BadRequest("No PxStat portal is configured. Pass a portal URL.")
+        return featured if default == "featured" else featured[:1]
+    if len(values) > MAX_SELECTED_PORTALS:
+        raise BadRequest(f"Search at most {MAX_SELECTED_PORTALS} portals at once.")
+    portals = []
+    for value in values:
+        host = host_for(value)
+        if host is None:
+            raise BadRequest("Enter a PxStat portal URL such as https://data.nisra.gov.uk.")
+        allow_custom = host in catalogs.portals or await can_add_portals(datasette, actor)
+        if not allow_custom and not catalogs.known(host):
+            raise BadRequest(
+                "You need permission to import from a URL to search other PxStat portals."
+            )
+        try:
+            portal = await catalogs.portal(host, allow_custom=allow_custom)
+        except PortalError as ex:
+            raise BadRequest(str(ex)) from None
+        if portal not in portals:
+            portals.append(portal)
+    return portals
 
 
 def get_only(request):
@@ -217,7 +237,7 @@ async def search_json(datasette, request):
         return error("limit and page must be integers.")
     catalogs = get_catalogs(datasette)
     try:
-        portals = await resolve_portals(datasette, request.actor, args.get("portal"))
+        portals = await resolve_portals(datasette, request.actor, args.getlist("portal"))
         data = await catalogs.search(
             portals,
             args.get("q", ""),
@@ -249,7 +269,7 @@ async def subjects_json(datasette, request):
     await check_view(datasette, request)
     catalogs = get_catalogs(datasette)
     try:
-        portals = await resolve_portals(datasette, request.actor, request.args.get("portal"))
+        portals = await resolve_portals(datasette, request.actor, request.args.getlist("portal"))
         themes = await catalogs.subjects(portals)
     except BadRequest as ex:
         return error(str(ex))
@@ -282,7 +302,9 @@ async def table_json(datasette, request):
     catalogs = get_catalogs(datasette)
     code = request.url_vars["code"]
     try:
-        portals = await resolve_portals(datasette, request.actor, request.args.get("portal"))
+        portals = await resolve_portals(
+            datasette, request.actor, request.args.getlist("portal"), default="featured"
+        )
         if len(portals) > 1:
             found = await catalogs.find(portals, code)
             if not found:

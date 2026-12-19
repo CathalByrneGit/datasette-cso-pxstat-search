@@ -30,27 +30,20 @@
         </div>
     </div>
     <form id="pxs-search" role="search">
-        <div class="pxs-portals">
-            <label>Search in
-                <span class="select-wrapper">
-                    <select id="pxs-portal">
-                        <option value="">All portals</option>
-                        {% for portal in portals %}
-                            <option value="{{ portal.host }}">{{ portal.name }}</option>
-                        {% endfor %}
-                        {% if custom_portals %}
-                            <option value="other">Another PxStat portal…</option>
-                        {% endif %}
-                    </select>
-                </span>
-            </label>
-            {% if custom_portals %}
-                <label id="pxs-other" hidden>Portal URL
-                    <input id="pxs-portal-url" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="https://data.example.org">
-                </label>
-                <button type="button" id="pxs-forget" hidden>Forget this portal</button>
-            {% endif %}
+        <div class="pxs-portals" role="group" aria-label="Portals to search">
+            {% for portal in portals %}
+                <button type="button" data-host="{{ portal.host }}"{% if portal.column_names %} data-names{% endif %} aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ portal.name }}</button>
+            {% endfor %}
         </div>
+        <div class="pxs-recent" role="group" aria-label="Recent portals" hidden></div>
+        {% if custom_portals %}
+            <div class="pxs-add">
+                <label>Add a PxStat portal
+                    <input id="pxs-portal-url" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="Paste a portal URL, e.g. https://data.example.org">
+                </label>
+                <button type="button" id="pxs-add-portal">Add</button>
+            </div>
+        {% endif %}
         <div class="pxs-fields">
             <label class="pxs-query">Search tables
                 <input id="pxs-query" type="search" autocomplete="off" placeholder="Keywords or a code, e.g. rent county or HPM09" maxlength="250">
@@ -78,8 +71,8 @@
             </button>
         </div>
         <div class="pxs-options">
-            <label><input type="checkbox" id="pxs-names" checked> Friendly column names</label>
-            <p class="pxs-note" id="pxs-catalog">Searches {% for portal in portals %}{{ portal.name }}{% if not loop.last %} and {% endif %}{% endfor %}{% if custom_portals %}, or paste the URL of another PxStat portal{% endif %}.</p>
+            <label id="pxs-names-option"><input type="checkbox" id="pxs-names" checked> Friendly column names for CSO tables</label>
+            <p class="pxs-note" id="pxs-catalog">Choose one or more portals to search{% if custom_portals %}, or paste the URL of another PxStat portal{% endif %}.</p>
         </div>
     </form>
     <noscript>Enable JavaScript to search PxStat catalogs.</noscript>
@@ -117,7 +110,6 @@
                 </div>
                 <p class="pxs-topic"></p>
                 <p class="pxs-dimensions"></p>
-                <p class="pxs-warning" hidden></p>
             </div>
             <a class="pxs-import">Import <span aria-hidden="true">→</span></a>
         </li>

@@ -16,7 +16,18 @@ PORTAL = {
     "type": "string",
     "description": (
         "Portal host or URL, e.g. data.cso.ie (Ireland) or data.nisra.gov.uk "
-        "(Northern Ireland). Omit to use every featured portal."
+        "(Northern Ireland). Omit to look in every featured portal."
+    ),
+}
+PORTALS = {
+    "anyOf": [
+        {"type": "string"},
+        {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5},
+    ],
+    "description": (
+        "Portal host or URL to search, or a list of them, e.g. data.cso.ie (Ireland) "
+        'or ["data.cso.ie", "data.nisra.gov.uk"] for both. Omit to search the first '
+        "featured portal."
     ),
 }
 
@@ -49,7 +60,7 @@ def get_agent_tools():
                         "type": "string",
                         "description": "Keywords or a table code, e.g. 'rent county' or 'HPM09'",
                     },
-                    "portal": PORTAL,
+                    "portal": PORTALS,
                     "frequency": {
                         "type": "string",
                         "enum": list(FREQUENCIES.values()),
@@ -79,8 +90,9 @@ def get_agent_tools():
             name="pxstat_table_details",
             description=(
                 "Fetch metadata for one PxStat table: subject, dimensions with example "
-                "values, statistics and units, notes, the exact CSV column names, suggested "
-                "snake_case column names and the number of rows an import will create."
+                "values, statistics and units, notes and the number of rows an import will "
+                "create. For CSO tables it also gives the CSV column names and suggested "
+                "snake_case column names."
             ),
             input_schema={
                 "type": "object",
@@ -223,7 +235,7 @@ async def locate(datasette, actor, portal, code):
     if not valid_code(code):
         raise BadRequest("Use a PxStat table code such as HPM09.")
     catalogs = get_catalogs(datasette)
-    portals = await resolve_portals(datasette, actor, portal)
+    portals = await resolve_portals(datasette, actor, portal, default="featured")
     if len(portals) == 1:
         try:
             entry = await catalogs.get(portals[0], code)
@@ -281,8 +293,6 @@ async def show_pxstat_import_form(
     except CatalogError as ex:
         if entry is None:
             return problem(str(ex))
-    if details and details.get("csv_available") is False:
-        return problem(details["csv_error"])
     entry = entry or details
     rows = details and details["expected_rows"]
     params = import_params(

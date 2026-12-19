@@ -14,7 +14,6 @@ from datasette_import_from_url.network import PublicNetwork, checked_url
 
 TIMEOUTS = {"connect": 15, "read": 120, "write": 15, "pool": 15}
 MAX_BYTES = 200 * 1024 * 1024
-FIRST_LINE_BYTES = 64 * 1024
 
 
 class FetchError(Exception):
@@ -54,40 +53,6 @@ async def http_request(method, url, payload=None, timeout=120.0, max_bytes=MAX_B
                     if len(body) > max_bytes:
                         raise FetchError("The response was too large.")
                 return response.status, bytes(body)
-    except ImportProblem as ex:
-        raise FetchError(str(ex)) from None
-    except (TimeoutError, httpcore2.TimeoutException):
-        raise FetchError("The request timed out.") from None
-    except (socket.gaierror, UnicodeError, httpcore2.NetworkError, httpcore2.ProtocolError):
-        raise FetchError("Unable to connect.") from None
-
-
-async def http_first_line(url, timeout=60.0):
-    """Return (status, first line) of a download, then stop. Tests replace this function."""
-    try:
-        checked = checked_url(url)
-    except ImportProblem as ex:
-        raise FetchError(str(ex)) from None
-    headers = {"Host": checked.netloc, "Accept-Encoding": "identity", "Accept": "*/*"}
-    try:
-        # A pool with no idle connections drops the socket when we stop early.
-        async with httpcore2.AsyncConnectionPool(
-            http2=True, network_backend=PublicNetwork(), max_keepalive_connections=0
-        ) as pool:
-            async with pool.stream(
-                "GET",
-                _target(checked),
-                headers=headers,
-                extensions={"timeout": dict(TIMEOUTS, read=timeout)},
-            ) as response:
-                if response.status != 200:
-                    return response.status, None
-                line = bytearray()
-                async for chunk in response.aiter_stream():
-                    line.extend(chunk)
-                    if b"\n" in line or len(line) > FIRST_LINE_BYTES:
-                        break
-                return 200, bytes(line.split(b"\n", 1)[0])
     except ImportProblem as ex:
         raise FetchError(str(ex)) from None
     except (TimeoutError, httpcore2.TimeoutException):

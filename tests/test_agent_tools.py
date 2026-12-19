@@ -52,8 +52,14 @@ async def test_search_one_portal(ds):
     assert result["total"] == 0 and "message" in result
 
 
-async def test_search_all_portals(ds):
+async def test_search_defaults_to_first_featured_portal(ds):
     result = await call(ds, "search_pxstat", {"q": "rent"})
+    assert "portals" not in result
+    assert [(r.get("portal"), r["code"]) for r in result["results"]] == [(None, "RIA02")]
+
+
+async def test_search_several_portals(ds):
+    result = await call(ds, "search_pxstat", {"q": "rent", "portal": ["data.cso.ie", "data.nisra.gov.uk"]})
     assert result["portals"] == ["data.cso.ie", "data.nisra.gov.uk"]
     assert {(r["portal"], r["code"]) for r in result["results"]} == {
         ("data.cso.ie", "RIA02"),
@@ -75,7 +81,7 @@ async def test_details(ds):
     assert result["suggested_names"]["TLIST(M1)"] == "month_code"
     result = await call(ds, "pxstat_table_details", {"code": "MYE01T01"})
     assert result["portal"] == "data.nisra.gov.uk"
-    assert result["suggested_names"]["Sex Label"] == "sex"
+    assert "suggested_names" not in result
     result = await call(ds, "pxstat_table_details", {"code": "NOPE1"})
     assert result == {"ok": False, "error": "No table NOPE1 in the featured portals. Pass portal."}
     result = await call(ds, "pxstat_table_details", {"code": "DUP01"})
@@ -121,7 +127,7 @@ async def test_show_import_form_new_table(ds, pxstat, interactive):
     assert "12 rows" in result["_html"]
     assert result.get("_panel_url") == (result["path"] if interactive else None)
     # Only catalogs, metadata and a CSV header line were fetched, never a full CSV.
-    assert not [r for r in pxstat.requests if "ReadDataset" in r[1] and r[0] != "FIRST_LINE"]
+    assert not [r for r in pxstat.requests if "ReadDataset" in r[1]]
 
 
 async def test_show_import_form_nisra(ds):
@@ -149,13 +155,6 @@ async def test_show_import_form_existing_table(ds):
     assert params["name.Area"] == ["name"]
     # No metadata is available for this table, so there is no row count.
     assert "expected_rows" not in params
-
-
-async def test_show_import_form_csv_unavailable(ds, pxstat):
-    pxstat.csv_status["HPM09"] = 403
-    result = await call(ds, "show_pxstat_import_form", {"database": "data", "code": "HPM09"})
-    assert not result["ok"]
-    assert "does not export this table as CSV" in result["error"]
 
 
 @pytest.mark.parametrize(

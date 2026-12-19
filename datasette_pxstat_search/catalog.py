@@ -203,23 +203,23 @@ def clean_note(text):
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
-def parse_header(line):
-    """Parse a CSV header line as bytes, dropping any byte order mark."""
-    text = line.decode("utf-8-sig", "replace").strip("\r\n")
-    try:
-        return next(csv.reader([text]))
-    except (StopIteration, csv.Error):
-        return []
+def csv_columns(dimensions):
+    """Predict the columns of a CSO CSV export from its metadata.
 
-
-def suggested_names(header, dimensions):
-    """Map CSV columns such as TLIST(M1) and C02803V03373 to snake_case names.
-
-    PxStat writes a code column named after each dimension's ID followed by a
-    label column. Installations name the label column differently, so read the
-    actual header rather than guessing.
+    The CSO writes a code column named after each dimension's ID, then a
+    label column named after its label, with " Label" added for the metric
+    dimension, then UNIT and VALUE. Other PxStat portals name label columns
+    differently, so this is only used for portals marked with column_names.
     """
-    by_id = {d["id"]: d for d in dimensions}
+    columns = []
+    for dimension in dimensions:
+        label = dimension["label"]
+        columns += [dimension["id"], label + " Label" if dimension["role"] == "metric" else label]
+    return columns + ["UNIT", "VALUE"]
+
+
+def suggested_names(dimensions):
+    """Map CSO CSV columns such as TLIST(M1) and C02803V03373 to snake_case names."""
     names = {}
     used = set()
 
@@ -232,17 +232,15 @@ def suggested_names(header, dimensions):
         used.add(name)
         names[column] = name
 
-    for position, column in enumerate(header):
-        dimension = by_id.get(column)
-        if dimension is None:
-            continue
+    columns = csv_columns(dimensions)
+    for dimension, (code_column, label_column) in zip(
+        dimensions, zip(columns[0::2], columns[1::2])
+    ):
         base = "statistic" if dimension["role"] == "metric" else slug(dimension["label"])
-        following = header[position + 1] if position + 1 < len(header) else None
-        if following and following not in by_id and following not in ("UNIT", "VALUE"):
-            add(following, base)
-        add(column, base + "_code")
-    for column in header:
-        add(column, {"UNIT": "unit", "VALUE": "value"}.get(column) or slug(column))
+        add(label_column, base)
+        add(code_column, base + "_code")
+    add("UNIT", "unit")
+    add("VALUE", "value")
     return names
 
 
@@ -316,7 +314,11 @@ def parse_metadata(portal, code, data):
         "csv_url": portal.csv_url(code),
         "license": portal.license,
         "license_url": portal.license_url,
-    }
+    } | (
+        {"csv_columns": csv_columns(dimensions), "suggested_names": suggested_names(dimensions)}
+        if portal.column_names
+        else {}
+    )
 
 
 def format_row(row, portal):
@@ -783,7 +785,7 @@ class Catalogs:
         return [format_row(row, hosts[row["portal"]]) for row in rows if row["portal"] in hosts]
 
     async def details(self, portal, code):
-        """Fetch and cache a table's metadata, row count and CSV columns."""
+        """Fetch and cache a table's metadata, including the number of rows."""
         if not valid_code(code):
             raise CatalogError("Use a PxStat table code such as HPM09.")
         code = code.upper()
@@ -801,22 +803,6 @@ class Catalogs:
             if status != 200:
                 raise CatalogError(f"{portal.name} returned HTTP {status} for {code}.")
             result = parse_metadata(portal, code, parse_json(body))
-            # Read the CSV's header line to learn its exact column names. PxStat
-            # refuses CSV for very large tables, so this also checks availability.
-            try:
-                status, line = await net.http_first_line(portal.csv_url(code))
-            except net.FetchError:
-                status, line = None, None
-        result["csv_available"] = status == 200 if status else None
-        if status == 200 and line:
-            header = parse_header(line)
-            result["csv_columns"] = header
-            result["suggested_names"] = suggested_names(header, result["dimensions"])
-        elif status:
-            result["csv_error"] = (
-                f"{portal.name} does not export this table as CSV (HTTP {status}). "
-                "It may be too large."
-            )
         if len(self._details) >= DETAILS_CACHE_SIZE:
             self._details.pop(next(iter(self._details)))
         self._details[key] = (time.time(), result)

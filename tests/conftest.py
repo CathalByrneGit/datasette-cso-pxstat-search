@@ -201,8 +201,11 @@ APIS = {
     "https://api.example.net": {"collection": EXAMPLE_COLLECTION, "navigation": {"result": []}, "themes": {}},
 }
 ENV_JS = b"""const C_APP_URL_API = "https://ws.example.org/";\nconst OTHER = "x";"""
-HPM09_CSV = b'\xef\xbb\xbf"STATISTIC","Statistic Label","TLIST(M1)","Month","C02803V03373","Type of Residential Property","UNIT","VALUE"\r'
-MYE_CSV = b'"STATISTIC","Statistic Label","TLIST(A1)","Year","SEX","Sex Label","AGE","Age Label","UNIT","VALUE"'
+# The header of the CSO's CSV export of HPM09, which metadata should predict.
+HPM09_COLUMNS = [
+    "STATISTIC", "Statistic Label", "TLIST(M1)", "Month",
+    "C02803V03373", "Type of Residential Property", "UNIT", "VALUE",
+]
 
 
 class FakePxStat:
@@ -210,7 +213,6 @@ class FakePxStat:
         self.requests = []
         self.fail_collection = False
         self.fail_topics = False
-        self.csv_status = {}
 
     def api_for(self, url):
         for base, data in APIS.items():
@@ -246,13 +248,6 @@ class FakePxStat:
             return 200, json.dumps(data["navigation"]).encode()
         return 200, json.dumps(data["themes"][payload["params"]["ThmCode"]]).encode()
 
-    async def first_line(self, url, timeout=0):
-        self.requests.append(("FIRST_LINE", url, None))
-        for code, line in (("HPM09", HPM09_CSV), ("MYE01T01", MYE_CSV)):
-            if f"ReadDataset/{code}/CSV/" in url:
-                return self.csv_status.get(code, 200), line if self.csv_status.get(code, 200) == 200 else None
-        return 404, None
-
     def count(self, method_suffix, base="https://ws.cso.ie"):
         return sum(
             1
@@ -280,7 +275,6 @@ MYE_METADATA = {
 def pxstat(monkeypatch):
     fake = FakePxStat()
     monkeypatch.setattr(net, "http_request", fake)
-    monkeypatch.setattr(net, "http_first_line", fake.first_line)
     return fake
 
 

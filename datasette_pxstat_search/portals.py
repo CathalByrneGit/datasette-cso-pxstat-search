@@ -23,6 +23,8 @@ class Portal:
     language: str = "en"
     featured: bool = False
     configured: bool = True
+    # Whether friendly column names can be predicted from metadata (CSO only)
+    column_names: bool = False
 
     @property
     def jsonrpc_url(self):
@@ -44,6 +46,7 @@ class Portal:
             "site": self.site,
             "license": self.license,
             "featured": self.featured,
+            "column_names": self.column_names,
         }
 
 
@@ -57,6 +60,7 @@ BUILT_IN = (
         license_url="https://creativecommons.org/licenses/by/4.0/",
         source="Central Statistics Office, Ireland",
         featured=True,
+        column_names=True,
     ),
     Portal(
         host="data.nisra.gov.uk",
@@ -136,6 +140,7 @@ def configured_portals(config):
             "language": entry.get("language", language) if entry.get("language", language) in LANGUAGES else "en",
             "featured": bool(entry.get("featured", True)),
             "configured": True,
+            "column_names": base.column_names if base else False,
         }
         portals[host] = Portal(**values)
     hidden = set(config.get("hide") or [])

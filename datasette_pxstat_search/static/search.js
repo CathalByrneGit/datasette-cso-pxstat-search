@@ -3,14 +3,15 @@
   const api = root.dataset.api;
   const existing = root.hasAttribute("data-existing");
   const form = document.getElementById("pxs-search");
-  const portalSelect = document.getElementById("pxs-portal");
-  const other = document.getElementById("pxs-other");
+  const featuredGroup = root.querySelector(".pxs-portals");
+  const recentGroup = root.querySelector(".pxs-recent");
   const portalUrl = document.getElementById("pxs-portal-url");
-  const forget = document.getElementById("pxs-forget");
+  const addPortal = document.getElementById("pxs-add-portal");
   const query = document.getElementById("pxs-query");
   const subject = document.getElementById("pxs-subject");
   const frequency = document.getElementById("pxs-frequency");
   const names = document.getElementById("pxs-names");
+  const namesOption = document.getElementById("pxs-names-option");
   const sort = document.getElementById("pxs-order");
   const database = document.getElementById("pxs-database");
   const catalogNote = document.getElementById("pxs-catalog");
@@ -22,9 +23,13 @@
   const next = document.getElementById("pxs-next");
   const storageKey = "datasette-pxstat-search.portals";
   const pageSize = 20;
+  const maxSelected = 5;
   const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-  const featured = new Set([...portalSelect.options].map((o) => o.value).filter((v) => v && v !== "other"));
+  const featuredButtons = [...featuredGroup.querySelectorAll("button[data-host]")];
+  const featured = featuredButtons.map((b) => b.dataset.host);
+  const withNames = new Set(featuredButtons.filter((b) => b.hasAttribute("data-names")).map((b) => b.dataset.host));
   const details = new Map();
+  let selected = featured.slice(0, 1);
   let pending;
   let subjectsFor = null;
   let subjectRetry;
@@ -50,7 +55,7 @@
     try {
       const stored = JSON.parse(localStorage.getItem(storageKey));
       if (Array.isArray(stored)) {
-        return [...new Set(stored.filter((h) => typeof h === "string" && hostFor(h) === h && !featured.has(h)))];
+        return [...new Set(stored.filter((h) => typeof h === "string" && hostFor(h) === h && !featured.includes(h)))];
       }
     } catch {
       // Storage can be disabled or contain invalid JSON.
@@ -60,20 +65,45 @@
 
   let recent = readRecent();
 
-  function portalOption(host) {
-    return [...portalSelect.options].find((o) => o.value === host);
+  function portalName(host) {
+    return featuredButtons.find((b) => b.dataset.host === host)?.textContent || host;
   }
 
-  function renderRecent() {
-    portalSelect.querySelector("optgroup")?.remove();
-    for (const option of [...portalSelect.options]) {
-      if (option.dataset.custom !== undefined) option.remove();
+  // Recent portals, and any selected portal that isn't featured, each with a
+  // toggle and a button to forget it.
+  function renderPortals() {
+    for (const button of featuredButtons) {
+      button.setAttribute("aria-pressed", String(selected.includes(button.dataset.host)));
     }
-    if (!recent.length) return;
-    const group = document.createElement("optgroup");
-    group.label = "Recent portals";
-    for (const host of recent) group.append(new Option(host, host));
-    portalSelect.insertBefore(group, portalOption("other") || null);
+    const custom = [...recent, ...selected.filter((h) => !featured.includes(h) && !recent.includes(h))];
+    recentGroup.replaceChildren("Other portals");
+    for (const host of custom) {
+      const pair = document.createElement("span");
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.textContent = host;
+      toggle.setAttribute("aria-pressed", String(selected.includes(host)));
+      toggle.onclick = () => togglePortal(host);
+      const forget = document.createElement("button");
+      forget.type = "button";
+      forget.textContent = "×";
+      forget.setAttribute("aria-label", "Forget " + host);
+      forget.onclick = () => {
+        saveRecent(recent.filter((h) => h !== host));
+        if (selected.includes(host)) {
+          selected = selected.filter((h) => h !== host);
+          if (!selected.length) selected = featured.slice(0, 1);
+          subject.value = "";
+          search();
+        } else {
+          renderPortals();
+        }
+      };
+      pair.append(toggle, forget);
+      recentGroup.append(pair);
+    }
+    recentGroup.hidden = !custom.length;
+    if (namesOption) namesOption.hidden = !selected.some((h) => withNames.has(h));
   }
 
   function saveRecent(hosts) {
@@ -83,41 +113,50 @@
     } catch {
       // Still offer recent portals on this page if storage is unavailable.
     }
-    const selected = portalSelect.value;
-    renderRecent();
-    portalSelect.value = selected;
+    renderPortals();
   }
 
   function remember(host) {
-    if (!host || featured.has(host) || recent[0] === host) return;
+    if (!host || featured.includes(host) || recent[0] === host) return;
     saveRecent([host, ...recent.filter((h) => h !== host)]);
   }
 
-  // The selected portal host, "" for every featured portal, or null if a
-  // pasted URL is not valid.
-  function selectedPortal() {
-    if (portalSelect.value !== "other") return portalSelect.value;
-    return hostFor(portalUrl.value);
-  }
-
-  function setPortal(host) {
-    if (!host || featured.has(host) || portalOption(host)) {
-      portalSelect.value = host || "";
+  // Turn a portal on or off. At least one portal stays on.
+  function togglePortal(host) {
+    if (selected.includes(host)) {
+      if (selected.length === 1) return;
+      selected = selected.filter((h) => h !== host);
     } else {
-      // A linked portal that isn't featured or recent.
-      const option = new Option(host, host);
-      option.dataset.custom = "";
-      portalSelect.insertBefore(option, portalOption("other") || null);
-      portalSelect.value = host;
+      if (selected.length >= maxSelected) {
+        message("Search at most " + maxSelected + " portals at once.", true);
+        return;
+      }
+      selected = [...selected, host];
     }
-    updatePortalControls();
+    subject.value = "";
+    search();
   }
 
-  function updatePortalControls() {
-    const value = portalSelect.value;
-    if (other) other.hidden = value !== "other";
-    if (forget) forget.hidden = !recent.includes(value);
-    root.classList.toggle("pxs-all", value === "");
+  function addPortalFromInput() {
+    const host = hostFor(portalUrl.value);
+    if (!host) {
+      message(portalUrl.value.trim() ? "Enter a PxStat portal URL such as https://data.nisra.gov.uk." : "Paste the URL of a PxStat portal.", true);
+      portalUrl.focus();
+      return;
+    }
+    portalUrl.value = "";
+    if (selected.includes(host)) {
+      search();
+      return;
+    }
+    if (selected.length >= maxSelected) {
+      message("Search at most " + maxSelected + " portals at once.", true);
+      return;
+    }
+    const before = selected;
+    selected = [...selected, host];
+    subject.value = "";
+    search(1, { adding: { host, before } });
   }
 
   function message(text, error = false) {
@@ -161,15 +200,21 @@
     return data;
   }
 
-  async function loadSubjects(portal) {
+  function portalParams() {
+    const params = new URLSearchParams();
+    for (const host of selected) params.append("portal", host);
+    return params;
+  }
+
+  async function loadSubjects() {
     clearTimeout(subjectRetry);
-    if (subjectsFor === portal) return;
+    const key = selected.join(" ");
+    if (subjectsFor === key) return;
     try {
-      const params = new URLSearchParams(portal ? { portal } : {});
-      const data = await getJSON("/subjects.json", params);
-      if (selectedPortal() !== portal) return;
+      const data = await getJSON("/subjects.json", portalParams());
+      if (selected.join(" ") !== key) return;
       const loading = data.portals.some((p) => p.loading_topics);
-      const selected = subject.value || new URLSearchParams(location.search).get("subject") || "";
+      const chosen = subject.value || new URLSearchParams(location.search).get("subject") || "";
       subject.replaceChildren(new Option("All topics", ""));
       for (const theme of data.themes) {
         const group = document.createElement("optgroup");
@@ -179,11 +224,11 @@
         }
         subject.append(group);
       }
-      if (selected && ![...subject.options].some((o) => o.value === selected)) subject.append(new Option(selected, selected));
-      subject.value = selected;
+      if (chosen && ![...subject.options].some((o) => o.value === chosen)) subject.append(new Option(chosen, chosen));
+      subject.value = chosen;
       // Topics come from a slower PxStat API. Check again until they arrive.
-      if (loading) subjectRetry = setTimeout(() => loadSubjects(portal), 30000);
-      else subjectsFor = portal;
+      if (loading) subjectRetry = setTimeout(loadSubjects, 30000);
+      else subjectsFor = key;
     } catch {
       // The topic filter is optional.
     }
@@ -201,8 +246,9 @@
     if (existing) params.delete("table_name");
     const info = details.get(item.portal + "/" + item.code);
     if (info?.expected_rows > 0) params.set("expected_rows", info.expected_rows);
-    if (info && names.checked) {
-      for (const [column, name] of Object.entries(info.suggested_names || {})) params.set("name." + column, name);
+    // Friendly names are predicted from metadata for CSO tables only.
+    if (info?.suggested_names && names.checked) {
+      for (const [column, name] of Object.entries(info.suggested_names)) params.set("name." + column, name);
     }
     return root.dataset.destination + "#import-from-url?" + params;
   }
@@ -260,22 +306,12 @@
     }
     const topic = node.querySelector(".pxs-topic");
     if (!topic.textContent && info.subject) topic.textContent = [info.subject, info.product].filter(Boolean).join(" › ");
-    const link = node.querySelector(".pxs-import");
-    if (info.csv_available === false) {
-      const warning = node.querySelector(".pxs-warning");
-      warning.hidden = false;
-      warning.textContent = info.csv_error;
-      link.removeAttribute("href");
-      link.setAttribute("aria-disabled", "true");
-      link.textContent = "No CSV";
-      return;
-    }
-    link.href = importHref(node._item);
+    node.querySelector(".pxs-import").href = importHref(node._item);
   }
 
   // Fetch each table's metadata as it scrolls into view. The row count lets
-  // the import show progress, and the CSV header gives exact column names.
-  // Importing never waits for this.
+  // the import show progress, and for CSO tables the dimensions give friendly
+  // column names. Importing never waits for this.
   async function loadDetails(node, signal) {
     const item = node._item;
     const key = item.portal + "/" + item.code;
@@ -302,54 +338,51 @@
     for (const item of items) observer.observe(item);
   }
 
-  async function search(page = 1, { restore = false, save = false } = {}) {
+  async function search(page = 1, { restore = false, adding = null } = {}) {
     pending?.abort();
     pending = null;
     pager.hidden = true;
     results.replaceChildren();
-    updatePortalControls();
-    const portal = selectedPortal();
-    if (portal === null) {
-      message(portalUrl.value.trim() ? "Enter a PxStat portal URL such as https://data.nisra.gov.uk." : "Paste the URL of a PxStat portal.", !!portalUrl.value.trim());
-      portalUrl.focus();
-      return;
-    }
-    if (subjectsFor !== portal && subjectsFor !== null) {
+    renderPortals();
+    const key = selected.join(" ");
+    if (subjectsFor !== key && subjectsFor !== null) {
       subjectsFor = null;
       if (!restore) subject.value = "";
     }
     const term = query.value.trim();
     const order = sort.value;
-    const params = new URLSearchParams();
-    if (portal) params.set("portal", portal);
+    const params = portalParams();
     if (term) params.set("q", term);
     if (subject.value) params.set("subject", subject.value);
     if (frequency.value) params.set("frequency", frequency.value);
     if (order !== "relevance") params.set("order", order);
     if (page > 1) params.set("page", page);
-    if (!restore) {
-      const url = new URL(location.href);
-      for (const key of ["portal", "q", "subject", "frequency", "order", "page"]) {
-        if (params.has(key)) url.searchParams.set(key, params.get(key));
-        else url.searchParams.delete(key);
-      }
-      if (url.href !== location.href) history.pushState(null, "", url);
+    const url = new URL(location.href);
+    for (const name of ["portal", "q", "subject", "frequency", "order", "page"]) url.searchParams.delete(name);
+    // The first featured portal alone is the default, so leave it out.
+    const portals = key === featured[0] ? new URLSearchParams() : portalParams();
+    for (const [name, value] of [...portals, ...[...params].filter(([n]) => n !== "portal")]) {
+      url.searchParams.append(name, value);
     }
+    const saveUrl = () => {
+      if (!restore && url.href !== location.href) history.pushState(null, "", url);
+    };
+    // A pasted portal goes into the page URL once it has been found.
+    if (!adding) saveUrl();
     sort.options[0].textContent = term ? "Relevance" : "Relevance (recently updated)";
-    const label = portal ? (portalOption(portal)?.textContent || portal) : "all portals";
-    message("Searching " + label + "…");
+    message("Searching " + selected.map(portalName).join(" and ") + "…");
     const controller = new AbortController();
     pending = controller;
     params.set("limit", pageSize);
     try {
       const data = await getJSON("/search.json", params, controller.signal);
       if (controller.signal.aborted) return;
-      if (portal && !featured.has(portal)) {
-        if (save || portalSelect.value === "other") remember(portal);
-        setPortal(portal);
+      if (adding) {
+        remember(adding.host);
+        saveUrl();
       }
       showCatalog(data.portals);
-      loadSubjects(portal);
+      loadSubjects();
       if (!data.results.length) {
         message(page > 1 ? "No more results." : "No tables found. Try fewer or different words.");
         return;
@@ -369,14 +402,20 @@
       next.onclick = () => { search(page + 1); status.focus(); };
     } catch (error) {
       if (controller.signal.aborted) return;
+      if (adding) {
+        // Keep the previous selection when a pasted portal can't be used.
+        selected = adding.before;
+        renderPortals();
+        if (portalUrl) portalUrl.value = adding.host;
+      }
       message(error instanceof TypeError ? "Could not reach Datasette. Check your connection and try again." : error.message, true);
     }
   }
 
   function load() {
     const params = new URLSearchParams(location.search);
-    const host = params.get("portal") ? hostFor(params.get("portal")) : "";
-    setPortal(host || "");
+    const hosts = [...new Set(params.getAll("portal").map(hostFor).filter(Boolean))].slice(0, maxSelected);
+    selected = hosts.length ? hosts : featured.slice(0, 1);
     query.value = params.get("q") || "";
     const wanted = params.get("subject") || "";
     if (wanted && ![...subject.options].some((option) => option.value === wanted)) subject.append(new Option(wanted, wanted));
@@ -392,23 +431,12 @@
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    search(1, { save: true });
+    // Enter in the portal URL box adds that portal.
+    if (portalUrl?.value.trim()) addPortalFromInput();
+    else search();
   });
-  portalSelect.onchange = () => {
-    updatePortalControls();
-    if (portalSelect.value === "other") {
-      portalUrl.focus();
-      if (!portalUrl.value.trim()) return;
-    }
-    subject.value = "";
-    search();
-  };
-  forget?.addEventListener("click", () => {
-    const host = portalSelect.value;
-    saveRecent(recent.filter((h) => h !== host));
-    portalSelect.value = "";
-    search();
-  });
+  for (const button of featuredButtons) button.onclick = () => togglePortal(button.dataset.host);
+  addPortal?.addEventListener("click", addPortalFromInput);
   subject.onchange = frequency.onchange = sort.onchange = () => search();
   names.onchange = () => {
     const url = new URL(location.href);
@@ -416,8 +444,7 @@
     else url.searchParams.set("names", "0");
     history.replaceState(null, "", url);
     for (const node of results.children) {
-      const link = node.querySelector(".pxs-import");
-      if (link.hasAttribute("href")) link.href = importHref(node._item);
+      node.querySelector(".pxs-import").href = importHref(node._item);
     }
   };
   if (database) {
@@ -427,7 +454,6 @@
       location.assign(url);
     };
   }
-  renderRecent();
   window.addEventListener("popstate", load);
   load();
 })();

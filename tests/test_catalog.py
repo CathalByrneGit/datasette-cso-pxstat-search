@@ -4,7 +4,7 @@ import time
 import pytest
 
 from datasette_pxstat_search import catalog, portals
-from conftest import COLLECTION, HPM09_CSV, METADATA, MYE_CSV, ROOT, wait_for_topics
+from conftest import COLLECTION, HPM09_COLUMNS, METADATA, ROOT, wait_for_topics
 
 CSO = "data.cso.ie"
 NISRA = "data.nisra.gov.uk"
@@ -93,67 +93,42 @@ def test_parse_metadata():
     assert "Someone" not in str(details)
 
 
-@pytest.mark.parametrize(
-    "line,expected",
-    [
-        # CSO: classification label columns are named after the dimension.
-        (
-            HPM09_CSV,
-            {
-                "STATISTIC": "statistic_code",
-                "Statistic Label": "statistic",
-                "TLIST(M1)": "month_code",
-                "Month": "month",
-                "C02803V03373": "type_of_residential_property_code",
-                "Type of Residential Property": "type_of_residential_property",
-                "UNIT": "unit",
-                "VALUE": "value",
-            },
-        ),
-        # NISRA: label columns get " Label".
-        (
-            MYE_CSV,
-            {
-                "STATISTIC": "statistic_code",
-                "Statistic Label": "statistic",
-                "TLIST(A1)": "year_code",
-                "Year": "year",
-                "SEX": "sex_code",
-                "Sex Label": "sex",
-                "AGE": "age_code",
-                "Age Label": "age",
-                "UNIT": "unit",
-                "VALUE": "value",
-            },
-        ),
-    ],
-)
-def test_suggested_names_from_header(line, expected):
-    dimensions = [
-        {"id": "STATISTIC", "label": "Statistic", "role": "metric"},
-        {"id": "TLIST(M1)", "label": "Month", "role": "time"},
-        {"id": "TLIST(A1)", "label": "Year", "role": "time"},
-        {"id": "C02803V03373", "label": "Type of Residential Property", "role": "classification"},
-        {"id": "SEX", "label": "Sex", "role": "classification"},
-        {"id": "AGE", "label": "Age", "role": "classification"},
-    ]
-    header = catalog.parse_header(line)
-    names = catalog.suggested_names(header, dimensions)
-    assert names == expected
+def test_cso_columns_predicted_from_metadata():
+    details = catalog.parse_metadata(portals.BUILT_IN[0], "HPM09", METADATA)
+    assert details["csv_columns"] == HPM09_COLUMNS
+    assert details["suggested_names"] == {
+        "STATISTIC": "statistic_code",
+        "Statistic Label": "statistic",
+        "TLIST(M1)": "month_code",
+        "Month": "month",
+        "C02803V03373": "type_of_residential_property_code",
+        "Type of Residential Property": "type_of_residential_property",
+        "UNIT": "unit",
+        "VALUE": "value",
+    }
+
+
+def test_metric_label_column_uses_its_label():
+    # LRW10's metric dimension is labelled STATISTIC, giving "STATISTIC Label".
+    dimensions = [{"id": "STATISTIC", "label": "STATISTIC", "role": "metric"}]
+    assert catalog.csv_columns(dimensions)[:2] == ["STATISTIC", "STATISTIC Label"]
+
+
+def test_other_portals_have_no_predicted_columns():
+    details = catalog.parse_metadata(portals.BUILT_IN[1], "HPM09", METADATA)
+    assert "csv_columns" not in details and "suggested_names" not in details
 
 
 def test_suggested_names_are_unique():
-    header = ["C1", "Value", "C2", "Area", "C3", "area", "UNIT", "VALUE", "Extra (%)"]
     dimensions = [
         {"id": "C1", "label": "Value", "role": "classification"},
         {"id": "C2", "label": "Area", "role": "classification"},
         {"id": "C3", "label": "area", "role": "classification"},
     ]
-    names = catalog.suggested_names(header, dimensions)
-    assert set(names) == set(header)
+    names = catalog.suggested_names(dimensions)
+    assert set(names) == set(catalog.csv_columns(dimensions))
     assert len(set(names.values())) == len(names)
     assert names["VALUE"] == "value_2"
-    assert names["Extra (%)"] == "extra"
 
 
 @pytest.mark.parametrize(
@@ -275,9 +250,16 @@ async def test_bad_search_params(ds):
 # Several portals
 
 
-async def test_search_all_featured_portals(ds, pxstat):
-    data = await search(ds, portal="", q="rent")
-    assert {p["host"] for p in data["portals"]} == {CSO, NISRA}
+async def test_search_defaults_to_first_featured_portal(ds):
+    for portal in ("", []):
+        data = await search(ds, portal=portal, q="rent")
+        assert [p["host"] for p in data["portals"]] == [CSO]
+        assert codes(data) == ["RIA02"]
+
+
+async def test_search_several_portals(ds, pxstat):
+    data = await search(ds, portal=[CSO, NISRA, "ws.cso.ie"], q="rent")
+    assert [p["host"] for p in data["portals"]] == [CSO, NISRA]
     assert {(r["portal"], r["code"]) for r in data["results"]} == {(CSO, "RIA02"), (NISRA, "DUP01")}
     nisra = next(r for r in data["results"] if r["portal"] == NISRA)
     assert nisra["portal_name"] == "Northern Ireland (NISRA)"
@@ -299,13 +281,18 @@ async def test_one_portal_failing_does_not_break_search(ds, pxstat, monkeypatch)
         return await original(method, url, payload, **kwargs)
 
     monkeypatch.setattr(catalog.net, "http_request", fail_nisra)
-    data = await search(ds, portal="", q="rent")
+    data = await search(ds, portal=[CSO, NISRA], q="rent")
     assert codes(data) == ["RIA02"]
     assert data["failed"] == {NISRA: "Northern Ireland (NISRA) returned HTTP 500."}
     response = await ds.client.get(
         "/-/pxstat-search/search.json", params={"portal": NISRA, "q": "rent"}
     )
     assert response.status_code == 502
+
+
+async def test_too_many_portals(ds):
+    data = await search(ds, portal=[f"data{i}.example.org" for i in range(6)], status=400)
+    assert data["error"] == "Search at most 5 portals at once."
 
 
 async def test_custom_portal_discovered_from_website(ds, pxstat):
@@ -448,7 +435,6 @@ async def test_table_details(ds, pxstat):
     assert response.status_code == 200
     data = response.json()
     assert data["ok"] and data["expected_rows"] == 12
-    assert data["csv_available"] is True
     assert data["csv_url"].endswith("/HPM09/CSV/1.0/en")
     assert data["csv_columns"][:2] == ["STATISTIC", "Statistic Label"]
     assert data["suggested_names"]["TLIST(M1)"] == "month_code"
@@ -465,17 +451,10 @@ async def test_table_details_find_portal(ds):
     response = await ds.client.get("/-/pxstat-search/tables/MYE01T01.json")
     data = response.json()
     assert data["portal"] == NISRA
-    assert data["suggested_names"]["Sex Label"] == "sex"
+    assert data["expected_rows"] == 144
+    assert "suggested_names" not in data
     response = await ds.client.get("/-/pxstat-search/tables/NOPE1.json")
     assert response.status_code == 404
-
-
-async def test_table_too_large_for_csv(ds, pxstat):
-    pxstat.csv_status["HPM09"] = 403
-    data = (await ds.client.get("/-/pxstat-search/tables/HPM09.json", params={"portal": CSO})).json()
-    assert data["csv_available"] is False
-    assert "HTTP 403" in data["csv_error"]
-    assert "suggested_names" not in data
 
 
 async def test_language_config(tmp_path, pxstat):
