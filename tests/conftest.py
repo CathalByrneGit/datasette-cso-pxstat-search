@@ -5,7 +5,7 @@ import pytest
 import pytest_asyncio
 from datasette.app import Datasette
 
-from datasette_cso_pxstat_search import catalog
+from datasette_pxstat_search import net
 
 ROOT = {"id": "root"}
 
@@ -17,14 +17,18 @@ def dimension(label, index=None, labels=None):
     return {"label": label, "category": category}
 
 
-def item(code, title, time_id, periods, dimensions, updated, period_labels=None):
+def item(code, title, time_id, periods, dimensions, updated, period_labels=None, copyright=None):
     dims = {"STATISTIC": dimension("STATISTIC")}
     dims[time_id] = dimension(dimensions.pop(0), periods, period_labels)
     for key, label in dimensions:
         dims[key] = dimension(label)
     return {
         "dimension": dims,
-        "extension": {"matrix": code, "exceptional": code == "XYZ01"},
+        "extension": {
+            "matrix": code,
+            "exceptional": code == "XYZ01",
+            "copyright": copyright or {"name": "Central Statistics Office, Ireland", "href": "https://www.cso.ie/"},
+        },
         "id": list(dims),
         "label": title,
         "role": {"metric": ["STATISTIC"], "time": [time_id]},
@@ -142,38 +146,135 @@ METADATA = {
 }
 
 
+CROWN = {"name": "Crown Copyright", "href": "https://www.nisra.gov.uk/crown-copyright"}
+NISRA_COLLECTION = {
+    "result": {
+        "link": {
+            "item": [
+                item(
+                    "MYE01T01",
+                    "Mid-year population estimates - Northern Ireland",
+                    "TLIST(A1)",
+                    ["2001", "2024"],
+                    ["Year", ("SEX", "Sex"), ("AGE", "Age")],
+                    "2026-06-26T09:30:00Z",
+                    copyright=CROWN,
+                ),
+                item(
+                    "DUP01",
+                    "Private rents in Northern Ireland",
+                    "TLIST(Q1)",
+                    ["20231", "20244"],
+                    ["Quarter", ("LGD", "Local Government District")],
+                    "2026-10-01T09:30:00Z",
+                    copyright=CROWN,
+                ),
+            ]
+        }
+    }
+}
+EXAMPLE_COLLECTION = {
+    "result": {
+        "link": {
+            "item": [
+                item(
+                    "EX01",
+                    "Example fish catch",
+                    "TLIST(A1)",
+                    ["2020"],
+                    ["Year", ("SPECIES", "Species")],
+                    "2026-01-01T00:00:00Z",
+                    copyright={"name": "Example Copyright", "href": "https://example.org/copyright"},
+                )
+            ]
+        }
+    }
+}
+# CSO also has a DUP01, so a code alone is ambiguous across portals.
+COLLECTION["result"]["link"]["item"].append(
+    item("DUP01", "Duplicate code at the CSO", "TLIST(A1)", ["2020"], ["Year"], "2020-01-01T00:00:00Z")
+)
+APIS = {
+    "https://ws.cso.ie": {"collection": COLLECTION, "navigation": NAVIGATION, "themes": THEMES},
+    "https://ws-data.nisra.gov.uk": {"collection": NISRA_COLLECTION, "navigation": {"result": []}, "themes": {}},
+    "https://ws.example.org": {"collection": EXAMPLE_COLLECTION, "navigation": {"result": []}, "themes": {}},
+    "https://api.example.net": {"collection": EXAMPLE_COLLECTION, "navigation": {"result": []}, "themes": {}},
+}
+ENV_JS = b"""const C_APP_URL_API = "https://ws.example.org/";\nconst OTHER = "x";"""
+# The header of the CSO's CSV export of HPM09, which metadata should predict.
+HPM09_COLUMNS = [
+    "STATISTIC", "Statistic Label", "TLIST(M1)", "Month",
+    "C02803V03373", "Type of Residential Property", "UNIT", "VALUE",
+]
+
+
 class FakePxStat:
     def __init__(self):
         self.requests = []
-        self.collection = COLLECTION
         self.fail_collection = False
         self.fail_topics = False
 
-    async def __call__(self, method, url, payload=None, timeout=0):
+    def api_for(self, url):
+        for base, data in APIS.items():
+            if url.startswith(base + "/"):
+                return base, data
+        return None, None
+
+    async def __call__(self, method, url, payload=None, timeout=0, max_bytes=0):
         self.requests.append((method, url, payload))
+        if url == "https://data.example.org/js/env/app.env.js":
+            return 200, ENV_JS
+        if url == "https://api.example.net/public/api.restful/PxStat.Config.Config_API.Ping":
+            return 200, b"success"
+        if url.endswith("/Config_API.Ping") or url.endswith("/app.env.js"):
+            return 404, b"Not found"
+        base, data = self.api_for(url)
+        if base is None:
+            raise net.FetchError("Unable to connect.")
         if method == "GET":
-            if "/HPM09/" in url:
+            if base == "https://ws.cso.ie" and "ReadMetadata/HPM09/" in url:
                 return 200, json.dumps(METADATA).encode()
+            if base == "https://ws-data.nisra.gov.uk" and "ReadMetadata/MYE01T01/" in url:
+                return 200, json.dumps(MYE_METADATA).encode()
             return 404, b"NotFound"
         name = payload["method"]
         if name.endswith("ReadCollection"):
             if self.fail_collection:
                 return 503, b""
-            return 200, json.dumps(self.collection).encode()
+            return 200, json.dumps(data["collection"]).encode()
         if self.fail_topics:
-            raise OSError("network down")
+            raise net.FetchError("network down")
         if name.endswith("Navigation_API.Read"):
-            return 200, json.dumps(NAVIGATION).encode()
-        return 200, json.dumps(THEMES[payload["params"]["ThmCode"]]).encode()
+            return 200, json.dumps(data["navigation"]).encode()
+        return 200, json.dumps(data["themes"][payload["params"]["ThmCode"]]).encode()
 
-    def count(self, method_suffix):
-        return sum(1 for r in self.requests if r[2] and r[2]["method"].endswith(method_suffix))
+    def count(self, method_suffix, base="https://ws.cso.ie"):
+        return sum(
+            1
+            for r in self.requests
+            if r[2] and r[2]["method"].endswith(method_suffix) and r[1].startswith(base)
+        )
+
+
+MYE_METADATA = {
+    "id": ["STATISTIC", "TLIST(A1)", "SEX", "AGE"],
+    "size": [1, 24, 3, 2],
+    "label": "Mid-year population estimates - Northern Ireland",
+    "role": {"metric": ["STATISTIC"], "time": ["TLIST(A1)"]},
+    "extension": {"subject": {"value": "Population"}, "product": {"value": "Mid-year estimates"}},
+    "dimension": {
+        "STATISTIC": {"label": "Statistic", "category": {"index": ["MYE"], "label": {"MYE": "Population"}}},
+        "TLIST(A1)": {"label": "Year", "category": {"index": ["2001", "2024"]}},
+        "SEX": {"label": "Sex", "category": {"index": ["1", "2", "All"]}},
+        "AGE": {"label": "Age", "category": {"index": ["0", "1"]}},
+    },
+}
 
 
 @pytest.fixture
 def pxstat(monkeypatch):
     fake = FakePxStat()
-    monkeypatch.setattr(catalog, "http_request", fake)
+    monkeypatch.setattr(net, "http_request", fake)
     return fake
 
 
@@ -200,14 +301,15 @@ async def ds(tmp_path, pxstat):
     try:
         yield ds
     finally:
-        catalog_ = getattr(ds, "_pxstat_search_catalog", None)
-        for task in (catalog_._refreshing, catalog_._enriching) if catalog_ else ():
-            if task and not task.done():
-                task.cancel()
+        catalogs = getattr(ds, "_pxstat_search", None)
+        for state in catalogs._states.values() if catalogs else ():
+            for task in (state.refreshing, state.enriching):
+                if task and not task.done():
+                    task.cancel()
         await ds.invoke_shutdown()
 
 
 async def wait_for_topics(ds):
-    task = ds._pxstat_search_catalog._enriching
-    if task:
-        await task
+    for state in list(ds._pxstat_search._states.values()):
+        if state.enriching:
+            await state.enriching

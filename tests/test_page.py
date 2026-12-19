@@ -11,7 +11,7 @@ SEARCH = "/-/pxstat-search"
 
 async def test_plugin_is_installed(ds):
     response = await ds.client.get("/-/plugins.json")
-    assert "datasette-cso-pxstat-search" in {p["name"] for p in response.json()}
+    assert "datasette-pxstat-search" in {p["name"] for p in response.json()}
 
 
 @pytest.mark.parametrize(
@@ -27,11 +27,11 @@ async def test_plugin_is_installed(ds):
 )
 async def test_menu_and_direct_url_permissions(ds, actor, can_create, can_append):
     homepage = await ds.client.get("/", actor=actor)
-    assert ("Search CSO PxStat" in homepage.text) == can_create
+    assert ("Search PxStat" in homepage.text) == can_create
     for table, allowed in [(None, can_create), ("cities", can_append)]:
         page = await ds.client.get("/data/cities" if table else "/data", actor=actor)
         assert page.status_code == 200
-        assert ("Search CSO PxStat" in page.text) == allowed
+        assert ("Search PxStat" in page.text) == allowed
         params = {"database": "data"}
         if table:
             params["table"] = table
@@ -43,7 +43,7 @@ async def test_menu_and_direct_url_permissions(ds, actor, can_create, can_append
 async def test_menu_links_preserve_destination(ds, table):
     destination = ds.urls.table("data", table) if table else ds.urls.database("data")
     page = await ds.client.get(destination, actor=ROOT)
-    link = re.search(r'<a href="([^"]+)"[^>]*>\s*Search CSO PxStat', page.text)
+    link = re.search(r'<a href="([^"]+)"[^>]*>\s*Search PxStat', page.text)
     href = unescape(link[1])
     assert urlsplit(href).path == SEARCH
     params = {"database": ["data"]}

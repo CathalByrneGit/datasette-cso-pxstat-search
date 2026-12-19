@@ -1,16 +1,16 @@
 {% extends "base.html" %}
 
-{% block title %}Search CSO PxStat · {{ database }}{% endblock %}
+{% block title %}Search PxStat · {{ database }}{% endblock %}
 {% block crumbs %}{{ crumbs.nav(request=request, database=database, table=table) }}{% endblock %}
 {% block extra_head %}
-    <link rel="stylesheet" href="{{ static('search.css', plugin='datasette_cso_pxstat_search') }}">
-    <script defer src="{{ static('search.js', plugin='datasette_cso_pxstat_search') }}"></script>
+    <link rel="stylesheet" href="{{ static('search.css', plugin='datasette_pxstat_search') }}">
+    <script defer src="{{ static('search.js', plugin='datasette_pxstat_search') }}"></script>
 {% endblock %}
 
 {% block content %}
-<main class="pxs" data-destination="{{ destinations[database] }}" data-database="{{ database }}" data-api="{{ api }}"{% if table is not none %} data-existing{% endif %}>
+<main class="pxs" data-destination="{{ destinations[database] }}" data-database="{{ database }}" data-api="{{ api }}"{% if custom_portals %} data-custom{% endif %}{% if table is not none %} data-existing{% endif %}>
     <div class="pxs-heading">
-        <h1>Search CSO PxStat</h1>
+        <h1>Search PxStat</h1>
         <div class="pxs-destination">
             {% if table is not none %}
                 Add rows to <a href="{{ destinations[database] }}">{{ database }} / {{ table }}</a>
@@ -30,6 +30,20 @@
         </div>
     </div>
     <form id="pxs-search" role="search">
+        <div class="pxs-portals" role="group" aria-label="Portals to search">
+            {% for portal in portals %}
+                <button type="button" data-host="{{ portal.host }}"{% if portal.column_names %} data-names{% endif %} aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ portal.name }}</button>
+            {% endfor %}
+        </div>
+        <div class="pxs-recent" role="group" aria-label="Recent portals" hidden></div>
+        {% if custom_portals %}
+            <div class="pxs-add">
+                <label>Add a PxStat portal
+                    <input id="pxs-portal-url" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="Paste a portal URL, e.g. https://data.example.org">
+                </label>
+                <button type="button" id="pxs-add-portal">Add</button>
+            </div>
+        {% endif %}
         <div class="pxs-fields">
             <label class="pxs-query">Search tables
                 <input id="pxs-query" type="search" autocomplete="off" placeholder="Keywords or a code, e.g. rent county or HPM09" maxlength="250">
@@ -57,11 +71,11 @@
             </button>
         </div>
         <div class="pxs-options">
-            <label><input type="checkbox" id="pxs-names" checked> Friendly column names</label>
-            <p class="pxs-note" id="pxs-catalog">The Central Statistics Office publishes its tables under CC BY 4.0.</p>
+            <label id="pxs-names-option"><input type="checkbox" id="pxs-names" checked> Friendly column names for CSO tables</label>
+            <p class="pxs-note" id="pxs-catalog">Choose one or more portals to search{% if custom_portals %}, or paste the URL of another PxStat portal{% endif %}.</p>
         </div>
     </form>
-    <noscript>Enable JavaScript to search the PxStat catalog.</noscript>
+    <noscript>Enable JavaScript to search PxStat catalogs.</noscript>
     <section aria-label="Tables">
         <div class="pxs-results-heading">
             <h2 id="pxs-status" aria-live="polite" tabindex="-1"></h2>
@@ -90,6 +104,7 @@
             <div class="pxs-info">
                 <h3><a class="pxs-source" rel="noopener noreferrer" target="_blank"></a></h3>
                 <div class="pxs-info-line">
+                    <span class="pxs-portal-name" hidden></span>
                     <span class="pxs-code"></span>
                     <p class="pxs-meta"></p>
                 </div>
